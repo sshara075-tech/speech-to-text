@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speech to Text - Real-time Transcription</title>
+<style>
+  :root { --bg:#f6f7fb; --card:#fff; --ink:#1c2333; --muted:#6b7280; --accent:#2f5bea; --danger:#d93025; --line:#e5e7eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151c; --card:#1b2029; --ink:#e8ebf2; --muted:#9aa3b2; --line:#2a3140; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border:1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 20px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #rec.recording { background: var(--danger); border-color: var(--danger); color:#fff; }
+  #live { min-height: 90px; margin-top: 14px; padding: 12px; border: 1px dashed var(--line); border-radius: 8px; white-space: pre-wrap; font-size: 1.05rem; }
+  #live.empty { color: var(--muted); }
+  #status { color: var(--muted); margin-left: 10px; font-size: .9rem; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap: wrap; }
+  input[type=search], input[type=text], textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; border:1px solid var(--line); background: var(--bg); color: var(--ink); }
+  table { width:100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { text-align:left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: .85rem; }
+  td.text { max-width: 420px; overflow-wrap: anywhere; }
+  td.actions { white-space: nowrap; }
+  td.actions button { padding: 4px 9px; font-size: .85rem; }
+  .tag { font-size:.75rem; color: var(--muted); border:1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+  dialog { border:1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); width: min(560px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  dialog label { display:block; margin: 10px 0 4px; font-size:.85rem; color: var(--muted); }
+  textarea { min-height: 160px; resize: vertical; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Speech to Text</h1>
+  <p class="sub">Speak in Hindi, English, or a mix of both. Your words appear live and are saved to your history.</p>
+
+  <section class="card">
+    <div class="row">
+      <button id="rec" class="primary">Start recording</button>
+      <span id="status">Idle</span>
+    </div>
+    <div id="live" class="empty" aria-live="polite">Your live transcription will appear here.</div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <h2 style="margin:0;font-size:1.1rem;flex:1">Transcription history</h2>
+      <input id="search" type="search" placeholder="Search..." style="max-width:220px">
+      <button id="add">+ New</button>
+    </div>
+    <table>
+      <thead><tr><th>Title</th><th>Transcription</th><th>Date</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="sub" style="display:none;margin-top:14px">No transcriptions yet.</p>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <form method="dialog" id="form">
+    <h3 id="dlgTitle" style="margin-top:0">Edit transcription</h3>
+    <label for="fTitle">Title</label>
+    <input id="fTitle" type="text" maxlength="200" required>
+    <label for="fText">Text</label>
+    <textarea id="fText"></textarea>
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button type="button" id="cancel">Cancel</button>
+      <button type="submit" class="primary" id="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = "/api/transcriptions";
+
+// ---------------------------------------------------------- CRUD / dashboard
+async function load() {
+  const q = $("search").value.trim();
+  const res = await fetch(api + (q ? "?q=" + encodeURIComponent(q) : ""));
+  render(await res.json());
+}
+
+function render(items) {
+  const body = $("rows");
+  body.replaceChildren();
+  $("empty").style.display = items.length ? "none" : "block";
+  for (const t of items) {
+    const tr = document.createElement("tr");
+    const title = document.createElement("td"); title.textContent = t.title;
+    if (t.language) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = t.language; title.append(" ", tag); }
+    const text = document.createElement("td"); text.className = "text"; text.textContent = t.text;
+    const date = document.createElement("td"); date.textContent = new Date(t.created_at).toLocaleString();
+    const act = document.createElement("td"); act.className = "actions";
+    const copy = btn("Copy", () => navigator.clipboard.writeText(t.text));
+    const edit = btn("Edit", () => openDialog(t));
+    const del = btn("Delete", async () => {
+      if (!confirm("Delete this transcription?")) return;
+      await fetch(`${api}/${t.id}`, { method: "DELETE" });
+      load();
+    }); del.classList.add("danger");
+    act.append(copy, " ", edit, " ", del);
+    tr.append(title, text, date, act);
+    body.append(tr);
+  }
+}
+function btn(label, fn) { const b = document.createElement("button"); b.textContent = label; b.onclick = fn; return b; }
+
+let editingId = null;
+function openDialog(t) {
+  editingId = t ? t.id : null;
+  $("dlgTitle").textContent = t ? "Edit transcription" : "New transcription";
+  $("fTitle").value = t ? t.title : "";
+  $("fText").value = t ? t.text : "";
+  $("dlg").showModal();
+}
+$("add").onclick = () => openDialog(null);
+$("cancel").onclick = () => $("dlg").close();
+$("form").onsubmit = async () => {
+  const body = JSON.stringify({ title: $("fTitle").value, text: $("fText").value });
+  const opts = { headers: { "Content-Type": "application/json" }, body };
+  if (editingId) await fetch(`${api}/${editingId}`, { ...opts, method: "PUT" });
+  else await fetch(api, { ...opts, method: "POST" });
+  load();
+};
+let timer; $("search").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+
+// ---------------------------------------------------------- real-time recording
+const TARGET_RATE = 16000;
+let ws, ctx, stream, node, source, recording = false, pending = [], pendingLen = 0;
+
+const workletCode = `
+class Capture extends AudioWorkletProcessor {
+  process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
+}
+registerProcessor("pcm-capture", Capture);`;
+
+function downsample(buf, inRate, outRate) {
+  if (inRate === outRate) return buf;
+  const ratio = inRate / outRate, n = Math.floor(buf.length / ratio), out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const pos = i * ratio, i0 = Math.floor(pos), i1 = Math.min(i0 + 1, buf.length - 1), f = pos - i0;
+    out[i] = buf[i0] * (1 - f) + buf[i1] * f;
+  }
+  return out;
+}
+function toInt16(f32) {
+  const out = new Int16Array(f32.length);
+  for (let i = 0; i < f32.length; i++) { const s = Math.max(-1, Math.min(1, f32[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
+  return out;
+}
+function setLive(text, empty) { const el = $("live"); el.textContent = text; el.classList.toggle("empty", !!empty); }
+
+async function start() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch (e) { setLive("Microphone access was denied or is unavailable.", true); return; }
+
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/transcribe");
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "partial") setLive(m.text || "Listening...", !m.text);
+    if (m.type === "final") {
+      setLive(m.text || "(No speech detected)", !m.text);
+      $("status").textContent = "Saved"; $("rec").disabled = false; load();
+    }
+    if (m.type === "error") { $("status").textContent = m.message; }
+  };
+  ws.onclose = () => { if (recording) stop(); };
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; }).catch(() => { setLive("Could not connect to the server.", true); });
+  if (ws.readyState !== WebSocket.OPEN) return;
+
+  ctx = new AudioContext();
+  const url = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+  await ctx.audioWorklet.addModule(url);
+  source = ctx.createMediaStreamSource(stream);
+  node = new AudioWorkletNode(ctx, "pcm-capture");
+  node.port.onmessage = (e) => {
+    pending.push(e.data); pendingLen += e.data.length;
+    if (pendingLen >= 4096) {                       // send ~85 ms chunks
+      const merged = new Float32Array(pendingLen); let o = 0;
+      for (const p of pending) { merged.set(p, o); o += p.length; }
+      pending = []; pendingLen = 0;
+      if (ws.readyState === WebSocket.OPEN) ws.send(toInt16(downsample(merged, ctx.sampleRate, TARGET_RATE)).buffer);
+    }
+  };
+  source.connect(node);                             // not connected to destination: no echo
+  recording = true;
+  $("rec").textContent = "Stop & save"; $("rec").classList.add("recording");
+  $("status").textContent = "Listening..."; setLive("Listening...", true);
+}
+
+function stop() {
+  recording = false;
+  $("rec").textContent = "Start recording"; $("rec").classList.remove("recording");
+  $("rec").disabled = true; $("status").textContent = "Finalizing...";
+  try { node && node.disconnect(); source && source.disconnect(); } catch {}
+  stream && stream.getTracks().forEach((t) => t.stop());
+  ctx && ctx.close();
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" }));
+  else $("rec").disabled = false;
+}
+
+$("rec").onclick = () => (recording ? stop() : start());
+load();
+</script>
+</body>
+</html>
